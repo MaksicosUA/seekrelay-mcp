@@ -52,11 +52,11 @@ Exit codes, each with one line on stderr:
 
 | Code | When | Last stderr line |
 | --- | --- | --- |
-| `0` | end of input | `stopped (end of input)` |
-| `0` | SIGINT or SIGTERM | `stopped (SIGINT)` or `stopped (SIGTERM)` |
-| `0` | the client closed the server's stdout | `stopped (connection lost)` |
-| `1` | an unexpected error | `stopped (internal error: <class name>)` |
-| `2` | a usage or configuration error, including no configured provider | the reason |
+| `0` | end of input | `seekrelay-mcp: stopped (end of input)` |
+| `0` | SIGINT or SIGTERM | `seekrelay-mcp: stopped (SIGINT)` or `seekrelay-mcp: stopped (SIGTERM)` |
+| `0` | the client closed the server's stdout | `seekrelay-mcp: stopped (connection lost)` |
+| `1` | an unexpected error | `seekrelay-mcp: stopped (internal error: <class name>)` |
+| `2` | a usage or configuration error, including no configured provider | `seekrelay-mcp: ` and the reason, for example `seekrelay-mcp: configuration error: SEEKRELAY_TIMEOUT must be a number` |
 
 A signal stops the server at once, even while the client keeps stdin open: SeekRelay gets up to
 3 s to close (a cache write may be finishing), then the process exits. A signal in the first
