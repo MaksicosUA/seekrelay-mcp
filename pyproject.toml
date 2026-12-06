@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "seekrelay-mcp"
-version = "0.1.0"
+version = "0.1.1"
 description = "MCP server (stdio) that gives an AI agent web search and page extraction through SeekRelay."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -45,7 +45,7 @@ dev = [
 ]
 
 [project.scripts]
-seekrelay-mcp = "seekrelay_mcp.server:main"
+seekrelay-mcp = "seekrelay_mcp._entry:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/seekrelay_mcp"]

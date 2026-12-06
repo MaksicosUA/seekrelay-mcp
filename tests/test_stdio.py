@@ -15,6 +15,8 @@ import mcp_types as types
 import pytest
 from mcp import Client, StdioServerParameters
 
+from seekrelay_mcp.server import _config_message
+
 from .conftest import FakeSearXNG
 
 COMMAND = [sys.executable, "-m", "seekrelay_mcp"]
@@ -77,6 +79,13 @@ def rpc(id_: int | None, method: str, params: dict[str, Any] | None = None) -> s
     if params is not None:
         message["params"] = params
     return json.dumps(message) + "\n"
+
+
+INIT_PARAMS = {
+    "protocolVersion": "2025-11-25",
+    "capabilities": {},
+    "clientInfo": {"name": "test", "version": "0"},
+}
 
 
 def test_stdout_is_protocol_only_and_stderr_has_no_query(searxng: FakeSearXNG) -> None:
@@ -142,26 +151,127 @@ def test_end_of_input_exits_0_with_empty_stdout(searxng: FakeSearXNG) -> None:
     assert "Traceback" not in done.stderr
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
-@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
-def test_a_signal_exits_0(searxng: FakeSearXNG, signum: signal.Signals) -> None:
-    proc = subprocess.Popen(
+def spawn(env: dict[str, str]) -> subprocess.Popen[str]:
+    return subprocess.Popen(
         COMMAND,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env=searxng_env(searxng),
+        env=env,
         text=True,
     )
+
+
+def wait_open(proc: subprocess.Popen[str], timeout: float) -> tuple[int, str, str]:
+    """Wait for the exit with stdin still open, as a runner stopping the server would."""
+    try:
+        code = proc.wait(timeout=timeout)
+    finally:
+        proc.kill()
+        assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+        proc.stdin.close()
+        out, err = proc.stdout.read(), proc.stderr.read()
+        proc.wait(timeout=30)
+    return code, out, err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_exits_0_while_stdin_stays_open(
+    searxng: FakeSearXNG, signum: signal.Signals
+) -> None:
+    proc = spawn(searxng_env(searxng))
     assert proc.stderr is not None
     assert "serving" in proc.stderr.readline()
     time.sleep(0.3)  # let the signal watcher start
     proc.send_signal(signum)
-    out, err = proc.communicate(timeout=30)
-    assert proc.returncode == 0, err
+    code, out, err = wait_open(proc, timeout=5)
+    assert code == 0, err
+    assert out == ""
+    assert err == f"seekrelay-mcp: stopped ({signum.name})\n"
+
+
+def _catches(pid: int, signum: signal.Signals) -> bool:
+    """True once the process has its own handler for ``signum`` (Linux /proc)."""
+    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+        if line.startswith("SigCgt:"):
+            return bool(int(line.split()[1], 16) >> (signum - 1) & 1)
+    return False
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc/<pid>/status")
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_during_start_exits_0_without_a_traceback(
+    searxng: FakeSearXNG, signum: signal.Signals
+) -> None:
+    proc = spawn(searxng_env(searxng))
+    # Python itself catches SIGINT from the start, but not SIGTERM: a caught SIGTERM means
+    # the entry point has set its handlers and is now loading mcp, jsonschema and seekrelay.
+    deadline = time.monotonic() + 10
+    while not _catches(proc.pid, signal.SIGTERM):
+        assert time.monotonic() < deadline, "the handlers were never set"
+        time.sleep(0.001)
+    proc.send_signal(signum)
+    code, out, err = wait_open(proc, timeout=5)
+    assert code == 0, err
     assert out == ""
     assert "Traceback" not in err
-    assert f"stopped ({signum.name})" in err
+    assert err.endswith(f"seekrelay-mcp: stopped ({signum.name})\n")
+
+
+def test_a_closed_stdout_exits_0_with_one_line_while_stdin_stays_open(
+    searxng: FakeSearXNG,
+) -> None:
+    proc = spawn(searxng_env(searxng))
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    assert "serving" in proc.stderr.readline()
+    proc.stdout.close()  # the client stops reading; the reply hits a broken pipe
+    proc.stdin.write(rpc(1, "initialize", INIT_PARAMS) + rpc(2, "tools/list"))
+    proc.stdin.flush()
+    try:
+        code = proc.wait(timeout=5)
+    finally:
+        proc.kill()
+        err = proc.stderr.read()
+        proc.stdin.close()
+        proc.wait(timeout=30)
+    assert code == 0, err
+    assert err == "seekrelay-mcp: stopped (connection lost)\n"
+
+
+def test_an_unknown_provider_is_not_quoted(searxng: FakeSearXNG) -> None:
+    env = clean_env(SEARXNG_BASE_URL=searxng.url, SEEKRELAY_PROVIDERS="searxng,Tvly-Looks-Like-Key")
+    done = run([], env)
+    assert done.returncode == 2
+    assert done.stderr.startswith(
+        "seekrelay-mcp: configuration error: SEEKRELAY_PROVIDERS names an unknown provider;"
+    )
+    assert "tvly-looks-like-key" not in done.stderr.lower()
+
+
+def test_config_message_hides_secret_values() -> None:
+    env = {"TAVILY_API_KEY": "tvly-Secret123", "SEARXNG_AUTH_HEADER": "Bearer abcd", "X": "abc"}
+    message = _config_message(ValueError("got TVLY-SECRET123 and bearer ABCD and abc"), env)
+    assert message == "got <hidden> and <hidden> and abc"
+
+
+def test_the_package_loads_no_heavy_module() -> None:
+    code = (
+        "import sys, seekrelay_mcp, seekrelay_mcp._entry; "
+        "print(sorted(m for m in ('mcp', 'jsonschema', 'seekrelay', 'anyio') if m in sys.modules))"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True
+    )
+    assert done.stdout.strip() == "[]"
+
+    import seekrelay_mcp
+    from seekrelay_mcp import tools
+
+    assert seekrelay_mcp.SeekRelayTools is tools.SeekRelayTools
+    assert (seekrelay_mcp.SEARCH_TOOL, seekrelay_mcp.EXTRACT_TOOL) == ("web_search", "web_extract")
+    with pytest.raises(AttributeError):
+        seekrelay_mcp.nothing_here  # noqa: B018
 
 
 def test_no_provider_exits_2_with_one_line() -> None:
