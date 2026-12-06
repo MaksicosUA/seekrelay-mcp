@@ -1,0 +1,213 @@
+"""The real ``seekrelay-mcp`` process over stdio, against a local fake SearXNG."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import mcp_types as types
+import pytest
+from mcp import Client, StdioServerParameters
+
+from .conftest import FakeSearXNG
+
+COMMAND = [sys.executable, "-m", "seekrelay_mcp"]
+EMAIL = "jane.roe@example.net"
+
+
+def clean_env(**values: str) -> dict[str, str]:
+    """Only what Python needs: no API key or proxy from the developer's shell gets in."""
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "SYSTEMROOT", "LANG")}
+    env["PYTHONUNBUFFERED"] = "1"
+    env.update(values)
+    return env
+
+
+def searxng_env(server: FakeSearXNG, **values: str) -> dict[str, str]:
+    return clean_env(SEARXNG_BASE_URL=server.url, SEEKRELAY_PROVIDERS="searxng", **values)
+
+
+def run(args: list[str], env: dict[str, str], stdin: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        COMMAND + args, input=stdin, env=env, capture_output=True, text=True, timeout=60
+    )
+
+
+# ---------------------------------------------------------------------- smoke via the SDK
+
+
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_smoke_through_the_sdk_client(searxng: FakeSearXNG, mode: str) -> None:
+    params = StdioServerParameters(command=COMMAND[0], args=COMMAND[1:], env=searxng_env(searxng))
+    async with Client(params, mode=mode) as client:
+        expected = "2025-11-25" if mode == "legacy" else "2026-07-28"
+        assert client.protocol_version == expected
+        names = [t.name for t in (await client.list_tools()).tools]
+        found = await client.call_tool(
+            "web_search", {"query": "open source search", "max_results": 2}
+        )
+        rejected = await client.call_tool("web_search", {"query": f"mail {EMAIL}"})
+    assert names == ["web_search"]
+    assert not found.is_error
+    assert isinstance(found.structured_content, dict)
+    assert found.structured_content["provider"] == "searxng"
+    urls = [r["url"] for r in found.structured_content["results"]]
+    assert urls == ["https://example.com/one", "https://example.org/two"]
+    assert found.structured_content["results"][0]["source_engines"] == ["duckduckgo"]
+    assert rejected.is_error
+    item = rejected.content[0]
+    assert isinstance(item, types.TextContent)
+    assert item.text == "query_rejected: query contains email; remove it and retry"
+    assert all(EMAIL.split("@")[0] not in q for q in searxng.queries)
+
+
+# ---------------------------------------------------------------------- the raw wire
+
+
+def rpc(id_: int | None, method: str, params: dict[str, Any] | None = None) -> str:
+    message: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+    if id_ is not None:
+        message["id"] = id_
+    if params is not None:
+        message["params"] = params
+    return json.dumps(message) + "\n"
+
+
+def test_stdout_is_protocol_only_and_stderr_has_no_query(searxng: FakeSearXNG) -> None:
+    stdin = (
+        rpc(
+            1,
+            "initialize",
+            {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
+        )
+        + rpc(None, "notifications/initialized")
+        + rpc(2, "tools/call", {"name": "web_search", "arguments": {"query": f"x {EMAIL}"}})
+        + rpc(3, "tools/call", {"name": "web_search", "arguments": {"query": "find me"}})
+        + rpc(4, "tools/call", {"name": "web_search", "arguments": {"query": "q", "bad": 1}})
+    )
+    # Closing stdin right after the requests: the server answers what it read, then exits.
+    proc = subprocess.Popen(
+        COMMAND,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=searxng_env(searxng),
+        text=True,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    proc.stdin.write(stdin)
+    proc.stdin.flush()
+    answers: dict[int, Any] = {}
+    while len(answers) < 4:
+        line = proc.stdout.readline()
+        assert line, "the server closed stdout early"
+        message = json.loads(line)  # every stdout line is a JSON-RPC message
+        if "id" in message:
+            answers[message["id"]] = message
+    proc.stdin.close()
+    assert proc.stderr is not None
+    out, err = proc.stdout.read(), proc.stderr.read()
+    assert proc.wait(timeout=30) == 0
+    for line in out.splitlines():
+        json.loads(line)
+    assert answers[2]["result"]["isError"] is True
+    assert answers[3]["result"]["isError"] is False
+    assert answers[4]["result"]["content"][0]["text"] == "invalid_arguments: unknown argument"
+    for secret in (EMAIL, "jane.roe", "find me", "example.com"):
+        assert secret not in err
+    assert "Traceback" not in err
+    assert err.splitlines() == [
+        "seekrelay-mcp: serving web_search over stdio with 1 provider(s)",
+        "seekrelay-mcp: stopped (end of input)",
+    ]
+
+
+# ---------------------------------------------------------------------- lifecycle
+
+
+def test_end_of_input_exits_0_with_empty_stdout(searxng: FakeSearXNG) -> None:
+    done = run([], searxng_env(searxng))
+    assert done.returncode == 0
+    assert done.stdout == ""
+    assert "Traceback" not in done.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_exits_0(searxng: FakeSearXNG, signum: signal.Signals) -> None:
+    proc = subprocess.Popen(
+        COMMAND,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=searxng_env(searxng),
+        text=True,
+    )
+    assert proc.stderr is not None
+    assert "serving" in proc.stderr.readline()
+    time.sleep(0.3)  # let the signal watcher start
+    proc.send_signal(signum)
+    out, err = proc.communicate(timeout=30)
+    assert proc.returncode == 0, err
+    assert out == ""
+    assert "Traceback" not in err
+    assert f"stopped ({signum.name})" in err
+
+
+def test_no_provider_exits_2_with_one_line() -> None:
+    done = run([], clean_env())
+    assert done.returncode == 2
+    assert done.stdout == ""
+    assert len(done.stderr.splitlines()) == 1
+    assert done.stderr.startswith("seekrelay-mcp: configuration error:")
+
+
+def test_a_disabled_pii_guard_needs_the_flag(searxng: FakeSearXNG) -> None:
+    env = searxng_env(searxng, SEEKRELAY_PII_GUARD="off")
+    refused = run([], env)
+    assert refused.returncode == 2
+    assert refused.stderr == "seekrelay-mcp: SEEKRELAY_PII_GUARD=false needs --allow-no-pii-guard\n"
+    allowed = run(["--allow-no-pii-guard"], env)
+    assert allowed.returncode == 0
+
+
+def test_env_file_is_read_and_the_environment_wins(searxng: FakeSearXNG, tmp_path: Path) -> None:
+    env_file = tmp_path / "test.env"
+    env_file.write_text(f"SEARXNG_BASE_URL={searxng.url}\nSEEKRELAY_PII_GUARD=false\n")
+    from_file = run(["--env-file", str(env_file)], clean_env())
+    assert from_file.returncode == 2  # the file turned the guard off
+    overridden = run(["--env-file", str(env_file)], clean_env(SEEKRELAY_PII_GUARD="true"))
+    assert overridden.returncode == 0
+    assert "with 1 provider(s)" in overridden.stderr
+
+
+def test_a_missing_env_file_exits_2(tmp_path: Path) -> None:
+    done = run(["--env-file", str(tmp_path / "missing.env")], clean_env())
+    assert done.returncode == 2
+    assert done.stderr == "seekrelay-mcp: cannot read the env file\n"
+
+
+def test_web_extract_alone_without_a_provider_for_it_exits_2(searxng: FakeSearXNG) -> None:
+    done = run(["--tools", "web_extract"], searxng_env(searxng))
+    assert done.returncode == 2
+    assert "no tool to offer" in done.stderr
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["--tools", "web_fetch"], ["--search-budget", "0"], ["--max-concurrent", "0"], ["--bad"]],
+)
+def test_bad_options_exit_2(args: list[str]) -> None:
+    done = run(args, clean_env())
+    assert done.returncode == 2
+    assert done.stdout == ""
