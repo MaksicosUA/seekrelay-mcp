@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Documentation
+
+- The exit-code table in the README shows the stderr lines in full, with the
+  `seekrelay-mcp: ` prefix.
+
 ## [0.1.1] - 2026-12-06
 
 ### Fixed
