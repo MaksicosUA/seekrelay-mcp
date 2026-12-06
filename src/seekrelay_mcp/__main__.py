@@ -1,5 +1,5 @@
 import sys
 
-from .server import main
+from ._entry import main
 
 sys.exit(main())

@@ -48,8 +48,20 @@ A client entry, for example:
 Keep `--search-budget` above `SEEKRELAY_TIMEOUT` (20 s by default): with an equal budget, a
 first provider that times out leaves no time for the fallback.
 
-Exit codes: `0` after end of input, SIGINT or SIGTERM; `2` for a usage or configuration error
-(including no configured provider), with one line on stderr.
+Exit codes, each with one line on stderr:
+
+| Code | When | Last stderr line |
+| --- | --- | --- |
+| `0` | end of input | `stopped (end of input)` |
+| `0` | SIGINT or SIGTERM | `stopped (SIGINT)` or `stopped (SIGTERM)` |
+| `0` | the client closed the server's stdout | `stopped (connection lost)` |
+| `1` | an unexpected error | `stopped (internal error: <class name>)` |
+| `2` | a usage or configuration error, including no configured provider | the reason |
+
+A signal stops the server at once, even while the client keeps stdin open: SeekRelay gets up to
+3 s to close (a cache write may be finishing), then the process exits. A signal in the first
+~15 ms of start-up, before Python has loaded the package, gets Python's default handling
+instead: SIGTERM ends the process with no output, SIGINT may print Python's own traceback.
 
 ## `web_search`
 
@@ -108,6 +120,9 @@ not), so a schema mismatch is `invalid_arguments` too.
 - stdout carries the protocol only. stderr gets fixed lines: start, number of providers, why
   the server stopped, and for `internal_error` only the exception's class name. No query, URL,
   domain, key or traceback.
+- A configuration error names the setting, not its value. The value of any variable whose name
+  contains `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `AUTH` or `HEADER` is cut out of the message,
+  even if a later SeekRelay quotes it.
 - The PII guard must stay on, see `--allow-no-pii-guard`.
 - The server reads no files but the `--env-file` and SeekRelay's `SEEKRELAY_CACHE_PATH`, and
   starts no shell or subprocess.
