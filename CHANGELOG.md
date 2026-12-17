@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
+For SeekRelay 0.5.
+
 ### Changed
 
 - Requires SeekRelay 0.5 (`seekrelay>=0.5,<0.6`).
