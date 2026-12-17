@@ -100,6 +100,17 @@ async def test_without_an_extract_provider_only_search_is_listed(mode: str) -> N
     assert text_of(res) == "invalid_arguments: unknown tool"
 
 
+async def test_without_a_search_provider_only_extract_is_listed(mode: str) -> None:
+    # SeekRelay's provider "local" extracts pages but cannot search.
+    relay = make_relay(FakeProvider("local", extract=True, search=False))
+    async with connect(relay, mode) as client:
+        names = [t.name for t in (await client.list_tools()).tools]
+        res = await client.call_tool("web_search", {"query": "open source search"})
+    assert names == ["web_extract"]
+    assert res.is_error
+    assert text_of(res) == "invalid_arguments: unknown tool"
+
+
 async def test_tools_option_limits_the_list(mode: str) -> None:
     relay = make_relay(FakeProvider("tavily", extract=True))
     async with connect(relay, mode, tools=["web_extract"]) as client:

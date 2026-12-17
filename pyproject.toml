@@ -28,13 +28,15 @@ classifiers = [
 ]
 dependencies = [
     # The server reads SeekRelay's models and errors directly: a new minor may change them.
-    "seekrelay>=0.4.1,<0.5",
+    "seekrelay>=0.5,<0.6",
     # Pinned: the tool contract was checked against this SDK version.
     "mcp==2.3.0",
     "jsonschema>=4.20",
 ]
 
 [project.optional-dependencies]
+# SeekRelay's provider "local": extracts pages itself, without a key. It cannot search.
+extract = ["seekrelay[extract]>=0.5,<0.6"]
 dev = [
     "pytest>=8",
     "pytest-asyncio>=0.23",

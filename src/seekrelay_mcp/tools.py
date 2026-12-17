@@ -230,8 +230,8 @@ class SeekRelayTools:
 
     Args:
         relay: The relay that serves the calls. The caller owns it and closes it.
-        tools: The tool names to offer. ``web_extract`` is offered only when a configured
-            provider supports extraction.
+        tools: The tool names to offer. ``web_search`` is offered only when a configured
+            provider supports search, ``web_extract`` only when one supports extraction.
         search_budget: ``time_budget`` of one ``web_search`` call, in seconds.
         extract_budget: ``time_budget`` of one ``web_extract`` call, in seconds.
         max_concurrent: Tool calls that run at once; the others wait.
@@ -256,9 +256,12 @@ class SeekRelayTools:
         if max_concurrent < 1:
             raise ValueError("max_concurrent must be at least 1")
         self._relay = relay
-        can_extract = any(p.supports_extract for p in relay.providers)
+        supported = {
+            SEARCH_TOOL: any(p.supports_search for p in relay.providers),
+            EXTRACT_TOOL: any(p.supports_extract for p in relay.providers),
+        }
         self.names: tuple[str, ...] = tuple(
-            name for name in TOOL_NAMES if name in tools and (name != EXTRACT_TOOL or can_extract)
+            name for name in TOOL_NAMES if name in tools and supported[name]
         )
         self._search_budget = search_budget
         self._extract_budget = extract_budget

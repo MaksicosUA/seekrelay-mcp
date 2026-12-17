@@ -38,12 +38,14 @@ class FakeProvider(SearchProvider):
         name: str,
         *outcomes: Outcome,
         extract: bool = False,
+        search: bool = True,
         pages: dict[str, str] | None = None,
         delay: float = 0.0,
     ) -> None:
         super().__init__(client=httpx.AsyncClient(transport=httpx.MockTransport(_refuse)))
         self.name = name  # type: ignore[misc]
         self.supports_extract = extract  # type: ignore[misc]
+        self.supports_search = search  # type: ignore[misc]
         self._outcomes: list[Outcome] = list(outcomes) or [["https://example.com/"]]
         self._pages = pages or {}
         self._delay = delay
@@ -72,9 +74,11 @@ class FakeProvider(SearchProvider):
         ]
         return SearchResponse(query=query, provider=self.name, results=results)
 
-    async def extract(self, urls: Sequence[str], *, advanced: bool = False) -> ExtractResponse:
+    async def extract(
+        self, urls: Sequence[str], *, advanced: bool = False, format: str = "markdown"
+    ) -> ExtractResponse:
         if not self.supports_extract:
-            return await super().extract(urls, advanced=advanced)
+            return await super().extract(urls, advanced=advanced, format=format)
         outcome = self._next()
         if isinstance(outcome, Exception):
             raise outcome

@@ -6,7 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Requires SeekRelay 0.5 (`seekrelay>=0.5,<0.6`).
+- `web_search` is offered only when a configured provider can search, as `web_extract`
+  already was for extraction. SeekRelay 0.5 adds the provider `local`, which extracts pages
+  and cannot search; SeekRelay enables it by default when `seekrelay[extract]` is installed.
+  With `local` as the only provider, the server now starts with `web_extract` alone. Before,
+  it also listed `web_search`, and every call to it failed with `not_configured`.
+- When no configured provider supports any tool in `--tools`, the stderr line names those
+  tools: `no tool to offer: no configured provider supports <tools>`.
+
+### Added
+
+- Extra `extract`: `pip install "seekrelay-mcp[extract]"` installs `seekrelay[extract]`.
+- CI runs the tests with that extra too.
+
 ### Documentation
+
+- README: a section "Which tools are offered", with the provider setups and the tools each
+  one gives.
 
 - The exit-code table in the README shows the stderr lines in full, with the
   `seekrelay-mcp: ` prefix.

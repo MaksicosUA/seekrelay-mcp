@@ -19,6 +19,9 @@ pip install seekrelay-mcp
 seekrelay-mcp --env-file .env
 ```
 
+`pip install "seekrelay-mcp[extract]"` adds SeekRelay's provider `local`, which extracts pages
+itself, without a key (see [Which tools are offered](#which-tools-are-offered)).
+
 The server is configured with SeekRelay's own variables (`SEARXNG_BASE_URL`,
 `TAVILY_API_KEY`, `SEEKRELAY_PROVIDERS`, `SEEKRELAY_CACHE_PATH`, `SEEKRELAY_QUOTA_<NAME>` and
 the rest; see SeekRelay's `docs/CONFIGURATION.md`). It adds no variables of its own.
@@ -56,15 +59,46 @@ Exit codes, each with one line on stderr:
 | `0` | SIGINT or SIGTERM | `seekrelay-mcp: stopped (SIGINT)` or `seekrelay-mcp: stopped (SIGTERM)` |
 | `0` | the client closed the server's stdout | `seekrelay-mcp: stopped (connection lost)` |
 | `1` | an unexpected error | `seekrelay-mcp: stopped (internal error: <class name>)` |
-| `2` | a usage or configuration error, including no configured provider | `seekrelay-mcp: ` and the reason, for example `seekrelay-mcp: configuration error: SEEKRELAY_TIMEOUT must be a number` |
+| `2` | a usage or configuration error, including no configured provider, or no provider for any tool in `--tools` | `seekrelay-mcp: ` and the reason, for example `seekrelay-mcp: configuration error: SEEKRELAY_TIMEOUT must be a number` |
 
 A signal stops the server at once, even while the client keeps stdin open: SeekRelay gets up to
 3 s to close (a cache write may be finishing), then the process exits. A signal in the first
 ~15 ms of start-up, before Python has loaded the package, gets Python's default handling
 instead: SIGTERM ends the process with no output, SIGINT may print Python's own traceback.
 
+## Which tools are offered
+
+The server offers a tool only when a configured provider can do it. In SeekRelay 0.5 all
+providers search except `local`; Tavily and `local` extract pages.
+
+| Configured providers | Tools offered |
+| --- | --- |
+| Tavily, alone or with others | `web_search`, `web_extract` |
+| Brave, Exa or SearXNG, and `local` | `web_search`, `web_extract` |
+| Brave, Exa or SearXNG, without Tavily or `local` | `web_search` |
+| `local` alone | `web_extract` |
+| none | none: exit code `2`, `seekrelay-mcp: configuration error: …` |
+
+`local` needs no setting: SeekRelay enables it whenever `seekrelay[extract]` is installed
+(`seekrelay-mcp[extract]` installs it), and it comes first in SeekRelay's default order. So
+with that extra and no other provider configured, the server starts with one tool and says so:
+
+```text
+seekrelay-mcp: serving web_extract over stdio with 1 provider(s)
+```
+
+`tools/list` then holds `web_extract` only, and a call to `web_search` returns
+`invalid_arguments: unknown tool`. `web_search` is offered once a search provider is configured
+(`SEARXNG_BASE_URL`, `TAVILY_API_KEY`, `BRAVE_API_KEY` or `EXA_API_KEY`). A
+`SEEKRELAY_PROVIDERS` list without `local` leaves `local` out.
+
+`--tools` narrows the list further. When no configured provider supports any of the tools it
+names, the server does not start: exit code `2`, for example
+`seekrelay-mcp: no tool to offer: no configured provider supports web_search`.
+
 ## `web_search`
 
+Offered only when a configured provider can search (in SeekRelay 0.5: all but `local`).
 Searches the public web. Arguments: `query` (1–400 characters, required), `max_results`
 (1–20, default 5), `topic` (`general`, `news`), `time_range` (`day`, `week`, `month`,
 `year`; none means no filter), `depth` (`basic`, `advanced`), `language` and `country` (two
@@ -82,7 +116,8 @@ history, so it always reports `false`.
 
 ## `web_extract`
 
-Offered only when a configured provider can extract pages (in SeekRelay 0.4.1: Tavily).
+Offered only when a configured provider can extract pages (in SeekRelay 0.5: Tavily and
+`local`).
 Arguments: `urls` (1–5 public `http(s)` URLs, required) and `max_chars_per_page` (500–8000,
 default 4000).
 

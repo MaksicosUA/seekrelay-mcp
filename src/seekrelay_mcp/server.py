@@ -292,7 +292,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     if not tools.names:
         anyio.run(relay.aclose)
-        _say("no tool to offer: no configured provider supports web_extract")
+        _say(f"no tool to offer: no configured provider supports {' or '.join(args.tools)}")
         return 2
     _say(f"serving {', '.join(tools.names)} over stdio with {len(relay.providers)} provider(s)")
     anyio.run(_serve, build_server(tools), relay)
