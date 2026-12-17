@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import signal
@@ -20,6 +21,11 @@ from seekrelay_mcp.server import _config_message
 from .conftest import FakeSearXNG
 
 COMMAND = [sys.executable, "-m", "seekrelay_mcp"]
+# With seekrelay[extract] installed, SeekRelay enables its provider "local" by default:
+# it extracts pages and cannot search.
+EXTRACT_EXTRA = importlib.util.find_spec("trafilatura") is not None
+needs_extract = pytest.mark.skipif(not EXTRACT_EXTRA, reason="seekrelay[extract] not installed")
+without_extract = pytest.mark.skipif(EXTRACT_EXTRA, reason="seekrelay[extract] is installed")
 EMAIL = "jane.roe@example.net"
 
 
@@ -274,12 +280,63 @@ def test_the_package_loads_no_heavy_module() -> None:
         seekrelay_mcp.nothing_here  # noqa: B018
 
 
-def test_no_provider_exits_2_with_one_line() -> None:
-    done = run([], clean_env())
+@pytest.mark.parametrize(
+    "env",
+    [
+        pytest.param({}, marks=without_extract, id="nothing-set"),
+        pytest.param({"SEEKRELAY_PROVIDERS": "tavily,searxng"}, id="named-without-settings"),
+    ],
+)
+def test_no_provider_exits_2_with_one_line(env: dict[str, str]) -> None:
+    done = run([], clean_env(**env))
     assert done.returncode == 2
     assert done.stdout == ""
     assert len(done.stderr.splitlines()) == 1
     assert done.stderr.startswith("seekrelay-mcp: configuration error:")
+
+
+@without_extract
+def test_local_without_the_extract_extra_exits_2() -> None:
+    done = run([], clean_env(SEEKRELAY_PROVIDERS="local"))
+    assert done.returncode == 2
+    assert done.stderr == (
+        "seekrelay-mcp: configuration error: No search provider is configured: "
+        "local (the extract extra is not installed).\n"
+    )
+
+
+@needs_extract
+@pytest.mark.parametrize(
+    "env", [{}, {"SEEKRELAY_PROVIDERS": "local"}], ids=["nothing-set", "local-named"]
+)
+def test_local_alone_serves_web_extract_only(env: dict[str, str]) -> None:
+    done = run([], clean_env(**env))
+    assert done.returncode == 0
+    assert done.stderr == (
+        "seekrelay-mcp: serving web_extract over stdio with 1 provider(s)\n"
+        "seekrelay-mcp: stopped (end of input)\n"
+    )
+
+
+@needs_extract
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_local_alone_lists_web_extract_only(mode: str) -> None:
+    env = clean_env(SEEKRELAY_PROVIDERS="local")
+    params = StdioServerParameters(command=COMMAND[0], args=COMMAND[1:], env=env)
+    async with Client(params, mode=mode) as client:
+        names = [t.name for t in (await client.list_tools()).tools]
+        res = await client.call_tool("web_search", {"query": "open source search"})
+    assert names == ["web_extract"]
+    assert res.is_error
+
+
+@needs_extract
+def test_web_search_alone_with_local_only_exits_2() -> None:
+    done = run(["--tools", "web_search"], clean_env(SEEKRELAY_PROVIDERS="local"))
+    assert done.returncode == 2
+    assert done.stderr == (
+        "seekrelay-mcp: no tool to offer: no configured provider supports web_search\n"
+    )
 
 
 def test_a_disabled_pii_guard_needs_the_flag(searxng: FakeSearXNG) -> None:
@@ -291,9 +348,28 @@ def test_a_disabled_pii_guard_needs_the_flag(searxng: FakeSearXNG) -> None:
     assert allowed.returncode == 0
 
 
+@pytest.mark.parametrize("value", ["true", "1", "YES", " on "])
+def test_unmasked_text_needs_the_flag(searxng: FakeSearXNG, value: str) -> None:
+    env = searxng_env(searxng, SEEKRELAY_ALLOW_PII=value)
+    refused = run([], env)
+    assert refused.returncode == 2
+    assert refused.stdout == ""
+    assert refused.stderr == "seekrelay-mcp: SEEKRELAY_ALLOW_PII=true needs --allow-pii\n"
+    allowed = run(["--allow-pii"], env)
+    assert allowed.returncode == 0
+
+
+@pytest.mark.parametrize("value", ["false", "0", ""])
+def test_masked_text_needs_no_flag(searxng: FakeSearXNG, value: str) -> None:
+    done = run([], searxng_env(searxng, SEEKRELAY_ALLOW_PII=value))
+    assert done.returncode == 0
+
+
 def test_env_file_is_read_and_the_environment_wins(searxng: FakeSearXNG, tmp_path: Path) -> None:
     env_file = tmp_path / "test.env"
-    env_file.write_text(f"SEARXNG_BASE_URL={searxng.url}\nSEEKRELAY_PII_GUARD=false\n")
+    env_file.write_text(
+        f"SEARXNG_BASE_URL={searxng.url}\nSEEKRELAY_PROVIDERS=searxng\nSEEKRELAY_PII_GUARD=false\n"
+    )
     from_file = run(["--env-file", str(env_file)], clean_env())
     assert from_file.returncode == 2  # the file turned the guard off
     overridden = run(["--env-file", str(env_file)], clean_env(SEEKRELAY_PII_GUARD="true"))
@@ -310,7 +386,9 @@ def test_a_missing_env_file_exits_2(tmp_path: Path) -> None:
 def test_web_extract_alone_without_a_provider_for_it_exits_2(searxng: FakeSearXNG) -> None:
     done = run(["--tools", "web_extract"], searxng_env(searxng))
     assert done.returncode == 2
-    assert "no tool to offer" in done.stderr
+    assert done.stderr == (
+        "seekrelay-mcp: no tool to offer: no configured provider supports web_extract\n"
+    )
 
 
 @pytest.mark.parametrize(

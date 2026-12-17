@@ -166,9 +166,14 @@ EXTRACT_INPUT_SCHEMA: Final[dict[str, Any]] = {
 EXTRACT_OUTPUT_SCHEMA: Final[dict[str, Any]] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["provider", "pages", "failed"],
+    "required": ["provider", "providers", "pages", "failed"],
     "properties": {
         "provider": {"type": "string"},
+        "providers": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Every provider that returned pages, in order; empty when none did",
+        },
         "pages": {
             "type": "array",
             "items": {
@@ -230,8 +235,8 @@ class SeekRelayTools:
 
     Args:
         relay: The relay that serves the calls. The caller owns it and closes it.
-        tools: The tool names to offer. ``web_extract`` is offered only when a configured
-            provider supports extraction.
+        tools: The tool names to offer. ``web_search`` is offered only when a configured
+            provider supports search, ``web_extract`` only when one supports extraction.
         search_budget: ``time_budget`` of one ``web_search`` call, in seconds.
         extract_budget: ``time_budget`` of one ``web_extract`` call, in seconds.
         max_concurrent: Tool calls that run at once; the others wait.
@@ -256,9 +261,12 @@ class SeekRelayTools:
         if max_concurrent < 1:
             raise ValueError("max_concurrent must be at least 1")
         self._relay = relay
-        can_extract = any(p.supports_extract for p in relay.providers)
+        supported = {
+            SEARCH_TOOL: any(p.supports_search for p in relay.providers),
+            EXTRACT_TOOL: any(p.supports_extract for p in relay.providers),
+        }
         self.names: tuple[str, ...] = tuple(
-            name for name in TOOL_NAMES if name in tools and (name != EXTRACT_TOOL or can_extract)
+            name for name in TOOL_NAMES if name in tools and supported[name]
         )
         self._search_budget = search_budget
         self._extract_budget = extract_budget
@@ -320,7 +328,7 @@ class SeekRelayTools:
         except ConfigurationError:
             return _error("not_configured", "no configured provider supports this operation")
         except (InvalidQueryError, QueryTypeError, ValueError) as exc:
-            # SeekRelay's own messages name the rule, not the value (0.4.1).
+            # SeekRelay's own messages name the rule, not the value (0.5).
             return _error("invalid_arguments", _clip(str(exc)) or "invalid arguments")
         except Exception as exc:
             self._report(f"internal error ({type(exc).__name__})")
@@ -398,6 +406,7 @@ def extract_result(response: ExtractResponse, max_chars_per_page: int) -> types.
         text = shown.to_llm_context(max_chars_per_page=limit)
         structured = {
             "provider": shown.provider,
+            "providers": list(shown.providers),
             "pages": [
                 {
                     "url": page.url,

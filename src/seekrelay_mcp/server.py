@@ -32,7 +32,7 @@ from ._entry import exit_on_signals
 from ._version import __version__
 from .tools import TOOL_NAMES, SeekRelayTools
 
-__all__ = ["build_server", "load_env", "main", "pii_guard_disabled"]
+__all__ = ["build_server", "load_env", "main", "pii_allowed", "pii_guard_disabled"]
 
 SERVER_NAME = "seekrelay"
 DEFAULT_SEARCH_BUDGET = 30.0
@@ -41,7 +41,8 @@ DEFAULT_MAX_CONCURRENT = 2
 # How long a signal waits for the relay to close (a cache write to finish) before the exit.
 STOP_GRACE = 3.0
 
-# The values SeekRelay reads as "false" (seekrelay.config, 0.4.1).
+# The values SeekRelay reads as "true" and "false" (seekrelay.config, 0.5).
+_TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
 _BRAVE_KEY_NAMES = ("BRAVE_SEARCH_API_KEY", "BRAVE_API_KEY")
 
@@ -92,7 +93,7 @@ _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|AUTH|HEADER", re.IGNORECAS
 def _config_message(exc: Exception, env: Mapping[str, str]) -> str:
     """SeekRelay's message without a configured value in it.
 
-    SeekRelay 0.4.1 names the setting, except for an unknown provider, where it quotes the
+    SeekRelay 0.5 names the setting, except for an unknown provider, where it quotes the
     ``SEEKRELAY_PROVIDERS`` entry: that message is replaced. Any secret value that still turns
     up (case ignored) is cut out, so a later SeekRelay cannot leak one through this line.
     """
@@ -111,6 +112,11 @@ def _config_message(exc: Exception, env: Mapping[str, str]) -> str:
 def pii_guard_disabled(env: Mapping[str, str]) -> bool:
     """True when ``SEEKRELAY_PII_GUARD`` turns SeekRelay's PII guard off."""
     return env.get("SEEKRELAY_PII_GUARD", "").strip().lower() in _FALSE
+
+
+def pii_allowed(env: Mapping[str, str]) -> bool:
+    """True when ``SEEKRELAY_ALLOW_PII`` turns SeekRelay's masking of returned text off."""
+    return env.get("SEEKRELAY_ALLOW_PII", "").strip().lower() in _TRUE
 
 
 def _tool_list(value: str) -> tuple[str, ...]:
@@ -181,6 +187,11 @@ def _parser() -> argparse.ArgumentParser:
         "--allow-no-pii-guard",
         action="store_true",
         help="start even when SEEKRELAY_PII_GUARD=false",
+    )
+    parser.add_argument(
+        "--allow-pii",
+        action="store_true",
+        help="start even when SEEKRELAY_ALLOW_PII=true",
     )
     return parser
 
@@ -277,6 +288,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if pii_guard_disabled(env) and not args.allow_no_pii_guard:
         _say("SEEKRELAY_PII_GUARD=false needs --allow-no-pii-guard")
         return 2
+    if pii_allowed(env) and not args.allow_pii:
+        _say("SEEKRELAY_ALLOW_PII=true needs --allow-pii")
+        return 2
     try:
         relay = SeekRelay.from_env(env)
     except (ConfigurationError, ValueError) as exc:
@@ -292,7 +306,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     if not tools.names:
         anyio.run(relay.aclose)
-        _say("no tool to offer: no configured provider supports web_extract")
+        _say(f"no tool to offer: no configured provider supports {' or '.join(args.tools)}")
         return 2
     _say(f"serving {', '.join(tools.names)} over stdio with {len(relay.providers)} provider(s)")
     anyio.run(_serve, build_server(tools), relay)

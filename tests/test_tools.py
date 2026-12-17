@@ -16,6 +16,7 @@ from jsonschema import Draft202012Validator
 from mcp import Client
 from seekrelay import (
     ConfigurationError,
+    FailedExtraction,
     InvalidRequestError,
     ProviderUnavailableError,
     SeekRelay,
@@ -96,6 +97,17 @@ async def test_without_an_extract_provider_only_search_is_listed(mode: str) -> N
         names = [t.name for t in (await client.list_tools()).tools]
         res = await client.call_tool("web_extract", {"urls": ["https://example.com/"]})
     assert names == ["web_search"]
+    assert res.is_error
+    assert text_of(res) == "invalid_arguments: unknown tool"
+
+
+async def test_without_a_search_provider_only_extract_is_listed(mode: str) -> None:
+    # SeekRelay's provider "local" extracts pages but cannot search.
+    relay = make_relay(FakeProvider("local", extract=True, search=False))
+    async with connect(relay, mode) as client:
+        names = [t.name for t in (await client.list_tools()).tools]
+        res = await client.call_tool("web_search", {"query": "open source search"})
+    assert names == ["web_extract"]
     assert res.is_error
     assert text_of(res) == "invalid_arguments: unknown tool"
 
@@ -234,8 +246,46 @@ async def test_extract_returns_pages_and_failed_without_provider_text(mode: str)
         }
     ]
     assert data["failed"] == [{"url": "https://example.com/b"}]
+    assert data["providers"] == ["tavily"]
     assert "secret-ish" not in json.dumps(data)
     assert "text " * 200 not in text_of(res)  # cut to 600 characters
+
+
+class _HandsOn(FakeProvider):
+    """Hands every failed URL to the next provider that can extract, as ``local`` does."""
+
+    def forwards(self, failure: FailedExtraction) -> bool:
+        return True
+
+
+async def test_extract_lists_every_provider_that_returned_pages(mode: str) -> None:
+    first, second = "https://example.com/a", "https://example.com/b"
+    relay = make_relay(
+        _HandsOn("local", extract=True, search=False, pages={first: "from local"}),
+        FakeProvider("tavily", extract=True, pages={second: "from tavily"}),
+    )
+    async with connect(relay, mode) as client:
+        res = await client.call_tool("web_extract", {"urls": [first, second]})
+    assert not res.is_error
+    data = res.structured_content
+    assert isinstance(data, dict)
+    Draft202012Validator(EXTRACT_OUTPUT_SCHEMA).validate(data)
+    assert data["provider"] == "local"
+    assert data["providers"] == ["local", "tavily"]
+    assert [page["url"] for page in data["pages"]] == [first, second]
+    assert data["failed"] == []
+
+
+async def test_extract_with_no_page_lists_no_provider(mode: str) -> None:
+    relay = make_relay(FakeProvider("tavily", extract=True))
+    async with connect(relay, mode) as client:
+        res = await client.call_tool("web_extract", {"urls": ["https://example.com/a"]})
+    assert not res.is_error
+    data = res.structured_content
+    assert isinstance(data, dict)
+    Draft202012Validator(EXTRACT_OUTPUT_SCHEMA).validate(data)
+    assert data["providers"] == []
+    assert data["failed"] == [{"url": "https://example.com/a"}]
 
 
 async def test_a_huge_extract_is_cut_to_64_kib(mode: str) -> None:
