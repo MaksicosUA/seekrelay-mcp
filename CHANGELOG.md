@@ -14,19 +14,28 @@ All notable changes to this project are documented here. The format follows
   and cannot search; SeekRelay enables it by default when `seekrelay[extract]` is installed.
   With `local` as the only provider, the server now starts with `web_extract` alone. Before,
   it also listed `web_search`, and every call to it failed with `not_configured`.
+- Personal data in the returned text is masked, as SeekRelay 0.5 does by default: in both
+  tools, in `content` and in `structuredContent`. In `content`, markdown images become
+  `[image: alt]` and links `text (url)` (SeekRelay's `SEEKRELAY_LLM_IMAGES` and
+  `SEEKRELAY_LLM_LINKS`).
 - When no configured provider supports any tool in `--tools`, the stderr line names those
   tools: `no tool to offer: no configured provider supports <tools>`.
 
 ### Added
 
+- `--allow-pii`: with `SEEKRELAY_ALLOW_PII=true` (SeekRelay 0.5 returns text unmasked), the
+  server starts only with this flag; without it, it exits 2 with
+  `SEEKRELAY_ALLOW_PII=true needs --allow-pii`. The same rule as `--allow-no-pii-guard`.
+- `web_extract`: `structuredContent.providers`, every provider that returned pages, in order
+  (empty when none did). With `local` and Tavily, one answer can hold pages from both.
 - Extra `extract`: `pip install "seekrelay-mcp[extract]"` installs `seekrelay[extract]`.
 - CI runs the tests with that extra too.
 
 ### Documentation
 
 - README: a section "Which tools are offered", with the provider setups and the tools each
-  one gives.
-
+  one gives; a section "Personal data"; `web_extract` describes the reasons of failed URLs,
+  robots.txt and the hand-over from `local` to Tavily.
 - The exit-code table in the README shows the stderr lines in full, with the
   `seekrelay-mcp: ` prefix.
 

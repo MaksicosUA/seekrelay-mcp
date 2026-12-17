@@ -348,6 +348,23 @@ def test_a_disabled_pii_guard_needs_the_flag(searxng: FakeSearXNG) -> None:
     assert allowed.returncode == 0
 
 
+@pytest.mark.parametrize("value", ["true", "1", "YES", " on "])
+def test_unmasked_text_needs_the_flag(searxng: FakeSearXNG, value: str) -> None:
+    env = searxng_env(searxng, SEEKRELAY_ALLOW_PII=value)
+    refused = run([], env)
+    assert refused.returncode == 2
+    assert refused.stdout == ""
+    assert refused.stderr == "seekrelay-mcp: SEEKRELAY_ALLOW_PII=true needs --allow-pii\n"
+    allowed = run(["--allow-pii"], env)
+    assert allowed.returncode == 0
+
+
+@pytest.mark.parametrize("value", ["false", "0", ""])
+def test_masked_text_needs_no_flag(searxng: FakeSearXNG, value: str) -> None:
+    done = run([], searxng_env(searxng, SEEKRELAY_ALLOW_PII=value))
+    assert done.returncode == 0
+
+
 def test_env_file_is_read_and_the_environment_wins(searxng: FakeSearXNG, tmp_path: Path) -> None:
     env_file = tmp_path / "test.env"
     env_file.write_text(

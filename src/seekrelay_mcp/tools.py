@@ -166,9 +166,14 @@ EXTRACT_INPUT_SCHEMA: Final[dict[str, Any]] = {
 EXTRACT_OUTPUT_SCHEMA: Final[dict[str, Any]] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["provider", "pages", "failed"],
+    "required": ["provider", "providers", "pages", "failed"],
     "properties": {
         "provider": {"type": "string"},
+        "providers": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Every provider that returned pages, in order; empty when none did",
+        },
         "pages": {
             "type": "array",
             "items": {
@@ -323,7 +328,7 @@ class SeekRelayTools:
         except ConfigurationError:
             return _error("not_configured", "no configured provider supports this operation")
         except (InvalidQueryError, QueryTypeError, ValueError) as exc:
-            # SeekRelay's own messages name the rule, not the value (0.4.1).
+            # SeekRelay's own messages name the rule, not the value (0.5).
             return _error("invalid_arguments", _clip(str(exc)) or "invalid arguments")
         except Exception as exc:
             self._report(f"internal error ({type(exc).__name__})")
@@ -401,6 +406,7 @@ def extract_result(response: ExtractResponse, max_chars_per_page: int) -> types.
         text = shown.to_llm_context(max_chars_per_page=limit)
         structured = {
             "provider": shown.provider,
+            "providers": list(shown.providers),
             "pages": [
                 {
                     "url": page.url,
